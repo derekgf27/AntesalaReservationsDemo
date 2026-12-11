@@ -78,7 +78,7 @@ class ReservationManager {
                 this.reservations = validReservations;
                 this.saveReservationsToLocalStorage();
             }
-            // Don't load sample demo data - let users create their own reservations
+            // First-time visitors get sample bookings from loadReservationsFromLocalStorage()
         } else if (window.FIREBASE_LOADED && window.firestore) {
             console.log('Using Firebase Firestore for data storage');
             await this.loadReservationsFromFirestore();
@@ -4751,12 +4751,103 @@ class ReservationManager {
         }
     }
 
+    // Sample bookings for the public demo, dated relative to today.
+    // Prices follow calculatePrice(): food + 6% state tax + 1% city tax + 18% tip, 20% deposit.
+    buildSampleReservations() {
+        const samples = [
+            // [client, email, phone, type, days from today, time, hours, guests, $/person, room, [rice, protein1, protein2, side, salad], deposit paid]
+            ['Familia Rivera Ortiz', 'rivera.ortiz@example.com', '787-555-0142', 'wedding', 0, '18:00', '5', 180, 38, 'grand-hall', ['gandules', 'churrasco-setas', 'pescado-ajillo', 'ensalada-papa', 'caesar'], true],
+            ['Ana Torres', 'ana.torres@example.com', '787-555-0187', 'birthdays', 2, '14:00', '4', 45, 28, 'intimate-room', ['cebolla', 'medallones-guayaba', null, 'ensalada-coditos', 'coditos'], true],
+            ['Luis Santiago', 'lsantiago@example.com', '787-555-0123', 'pharmaceutical', 4, '12:00', '3', 60, 32, 'intimate-room', ['cilantro', 'pescado-ajillo', null, 'guineos-escabeche', 'caesar'], false],
+            ['Carmen Vélez', 'cvelez@example.com', '787-555-0165', 'fiesta-navidad', 7, '19:00', '6', 220, 35, 'grand-hall', ['gandules', 'churrasco-setas', 'medallones-guayaba', 'ensalada-papa', 'papa'], true],
+            ['José Morales', 'jmorales@example.com', '787-555-0109', 'graduation', 10, '17:00', '4', 90, 30, 'outdoor-terrace', ['mamposteado', 'churrasco-setas', null, 'ensalada-coditos', 'caesar'], false],
+            ['Familia Cruz Medina', 'cruzmedina@example.com', '787-555-0151', 'baptism', 15, '13:00', '4', 70, 29, 'outdoor-terrace', ['consomme', 'medallones-guayaba', null, 'ensalada-papa', 'coditos'], false]
+        ];
+        const companies = { pharmaceutical: 'Laboratorios del Sur (muestra)' };
+        const round2 = n => Math.round(n * 100) / 100;
+        const now = Date.now();
+
+        return samples.map(([clientName, clientEmail, clientPhone, eventType, days, eventTime, eventDuration, guestCount, pricePerPerson, roomType, menu, depositPaid], i) => {
+            const date = new Date();
+            date.setDate(date.getDate() + days);
+            const eventDate = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+
+            const foodCost = guestCount * pricePerPerson;
+            const foodStateReducedTax = round2(foodCost * 0.06);
+            const foodCityTax = round2(foodCost * 0.01);
+            const totalTaxes = round2(foodStateReducedTax + foodCityTax);
+            const tipAmount = round2(foodCost * 0.18);
+            const totalCost = round2(foodCost + totalTaxes + tipAmount);
+            const depositAmount = round2(totalCost * 0.2);
+            const [rice, protein1, protein2, side, salad] = menu;
+
+            return {
+                id: `sample-${now}-${i}`,
+                clientName,
+                clientEmail,
+                clientPhone,
+                eventDate,
+                eventTime,
+                eventType,
+                eventDuration,
+                companyName: companies[eventType] || '',
+                roomType,
+                foodType: 'buffet',
+                breakfastType: null,
+                dessertType: null,
+                buffet: {
+                    pricePerPerson, rice, rice2: null, protein1, protein2, side, salad, salad2: null,
+                    panecillos: true, aguaRefresco: true, pasteles: false
+                },
+                breakfast: null,
+                dessert: null,
+                beverages: {},
+                entremeses: {},
+                guestCount,
+                tableConfiguration: null,
+                additionalServices: { audioVisual: false, sillas: false, mesas: false, decorations: false, waitstaff: false, valet: false },
+                tipPercentage: 18,
+                depositPercentage: 20,
+                depositCustomAmount: null,
+                depositPaid,
+                additionalPayments: [],
+                pricing: {
+                    roomCost: 0,
+                    foodCost,
+                    breakfastCost: 0,
+                    drinkCost: 0,
+                    entremesesCost: 0,
+                    additionalCost: 0,
+                    taxes: { foodStateReducedTax, foodCityTax, alcoholStateTax: 0, alcoholCityTax: 0, totalTaxes },
+                    tip: { percentage: 18, amount: tipAmount },
+                    subtotalBeforeTaxes: foodCost,
+                    totalCost,
+                    depositAmount,
+                    depositPercentage: 20,
+                    depositCustomAmount: null,
+                    guestCount,
+                    eventDuration: parseInt(eventDuration, 10)
+                },
+                createdAt: new Date(now - (20 - i) * 86400000).toISOString(),
+                isDemo: true
+            };
+        });
+    }
+
     // Load from localStorage
     loadReservationsFromLocalStorage() {
         // Use separate key for demo mode to avoid conflicts
         const storageKey = this.isDemoMode ? 'antesalaReservations_demo' : 'antesalaReservations';
         const saved = localStorage.getItem(storageKey);
-        const reservations = saved ? JSON.parse(saved) : [];
+        let reservations;
+        if (saved === null) {
+            // First visit: start with sample bookings so the demo isn't empty.
+            // A visitor who deletes them keeps an empty list (saved becomes "[]").
+            reservations = this.buildSampleReservations();
+            localStorage.setItem(storageKey, JSON.stringify(reservations));
+        } else {
+            reservations = JSON.parse(saved);
+        }
         // Migrate old reservations to include additionalPayments field
         const migrated = reservations.map(reservation => {
             if (!reservation.hasOwnProperty('additionalPayments')) {
